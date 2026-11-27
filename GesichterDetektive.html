@@ -263,6 +263,13 @@ button:disabled{cursor:default}
 .logo{white-space:nowrap}
 .host.in-match .logo span:last-child{display:none}
 .host .topbar{flex-wrap:nowrap;gap:8px}
+
+/* Spiel schließen / Menü */
+.tile{padding:0;overflow:hidden}
+.tile-open{display:flex;flex-direction:column;gap:6px;padding:14px;text-align:left;width:100%}
+.btn.tile-close{margin:0 12px 12px;align-self:flex-end;color:var(--no);border-color:rgba(217,59,65,.35)}
+.row.col{flex-direction:column;align-items:stretch;width:100%;max-width:420px}
+.player .topbar .menu-btn{background:#fff;color:var(--ink)}
 </style>
 </head>
 <body>
@@ -2871,6 +2878,7 @@ var qrcode = function() {
     const matches = (saved && saved.matches) || {};     // mid -> {mid,a,b,s}
     const order = (saved && saved.order) || [];         // Reihenfolge des Beitritts
     let midCounter = (saved && saved.midCounter) || 0;
+    const resetIds = (saved && saved.resetIds) || {};    // zurückgesetzte iPads (cid -> true)
     Object.values(students).forEach(st => { st.connected = false; });
     const conns = {}, lastSeen = {};
     let screen = { type: 'overview' };                  // oder {type:'match', mid}
@@ -2926,7 +2934,7 @@ var qrcode = function() {
 
     // ---- Speichern / Senden ----
     function save() {
-      try { sessionStorage.setItem(HOST_KEY, JSON.stringify({ kind: 'class', id: hostId, students, matches, order, midCounter })); } catch (e) { /* voll */ }
+      try { sessionStorage.setItem(HOST_KEY, JSON.stringify({ kind: 'class', id: hostId, students, matches, order, midCounter, resetIds })); } catch (e) { /* voll */ }
     }
     function opponentOf(cid) {
       const st = students[cid]; const m = st && st.matchId && matches[st.matchId];
@@ -2936,13 +2944,13 @@ var qrcode = function() {
       const st = students[cid]; if (!st) return null;
       const m = st.matchId && matches[st.matchId];
       const me = { name: st.name, avatar: st.avatar };
-      if (!m) return { mode: 'wait', me };
+      if (!m) return { mode: 'wait', me, notice: st.notice || null };
       const slot = m.a === cid ? 1 : 2;
       const v = Engine.viewFor(m.s, slot);
       const o = students[slot === 1 ? m.b : m.a];
       v.me.name = st.name; v.me.avatar = st.avatar;
       v.opp.name = o ? o.name : ''; v.opp.avatar = o ? o.avatar : null; v.opp.connected = !!(o && o.connected);
-      return { mode: 'match', me, match: v };
+      return { mode: 'match', me, match: v, notice: st.notice || null };
     }
     function sendTo(cid) {
       const c = cid && conns[cid];
@@ -2968,6 +2976,42 @@ var qrcode = function() {
       selected = null;
       if (!touched.length) toast('Es warten nicht genug Kinder.');
       changed(touched);
+    }
+    function notify(cid, text) {
+      const st = students[cid]; if (!st) return;
+      st.notice = { n: ((st.notice && st.notice.n) || 0) + 1, text: String(text).slice(0, 120) };
+    }
+    // Lehrkraft setzt die iPads eines Spiels zurück: Kinder landen wieder bei der Anmeldung
+    function resetKids(cids) {
+      cids.forEach(cid => {
+        if (!cid) return;
+        resetIds[cid] = true;
+        const c = conns[cid];
+        if (c && c.open) { try { c.send({ t: 'reset' }); } catch (e) { /* egal */ } }
+        setTimeout(() => { try { c && c.close(); } catch (e) { /* egal */ } }, 800);
+        delete conns[cid];
+        const st = students[cid];
+        const mid = st && st.matchId;
+        if (mid && matches[mid]) { const m = matches[mid]; for (const x of [m.a, m.b]) if (students[x]) students[x].matchId = null; delete matches[mid]; }
+        delete students[cid];
+        const i = order.indexOf(cid); if (i >= 0) order.splice(i, 1);
+        if (selected === cid) selected = null;
+      });
+      if (screen.type === 'match' && !matches[screen.mid]) screen = { type: 'overview' };
+      changed([]);
+    }
+    function closeDialog(mid) {
+      const m = matches[mid]; if (!m) return;
+      const ha = who(students[m.a]), hb = who(students[m.b]);
+      const row = el('div', 'row col');
+      const md = modal([el('h2', '', '✕ Spiel schließen'), el('p', '', ha.e + ' ' + ha.n + ' gegen ' + hb.e + ' ' + hb.n), row]);
+      row.append(
+        btn('big gold', '↩︎ Zurück in den Wartebereich', () => { md.close(); dissolve(mid); }),
+        btn('big light', '🔄 iPads zurücksetzen (neu anmelden)', () => { md.close(); resetKids([m.a, m.b]); }),
+        btn('small ghost', 'Abbrechen', () => md.close())
+      );
+      row.lastChild.style.marginTop = '4px';
+      md.el.querySelector('.modal').append(el('p', 'hint', '„Zurücksetzen“ löscht Name und Tier auf beiden iPads – ideal, wenn die iPads an andere Kinder weitergegeben werden.'));
     }
     function dissolve(mid) {
       const m = matches[mid]; if (!m) return;
@@ -3073,7 +3117,8 @@ var qrcode = function() {
       tiles.replaceChildren();
       ms.forEach(m => {
         const s = m.s; const A = students[m.a], B = students[m.b]; const ha = who(A), hb = who(B);
-        const t = el('button', 'tile'); t.type = 'button';
+        const t = el('div', 'tile');
+        const open = el('button', 'tile-open'); open.type = 'button'; open.setAttribute('aria-label', 'Spiel ' + ha.n + ' gegen ' + hb.n + ' groß anzeigen');
         const row = el('div', 'tile-row');
         const pa = el('div', 'tp p1' + (s.phase === 'play' && s.turn === 1 ? ' on' : ''));
         pa.append(el('span', 'em', ha.e), el('span', 'nm', ha.n), el('span', 'lf', s.players[1].flipped.filter(f => !f).length + ' übrig'));
@@ -3085,9 +3130,11 @@ var qrcode = function() {
         if (s.phase === 'end') status = '🏆 ' + (s.winner === 1 ? ha.n : hb.n) + ' hat gewonnen';
         else status = (s.turn === 1 ? ha.e + ' ' + ha.n : hb.e + ' ' + hb.n) + ' ist dran' + (s.lastAnswer ? ' · Antwort: ' + (s.lastAnswer.v === 'ja' ? '👍 Ja' : '👎 Nein') : '');
         const stl = el('div', 'tile-status', 'Runde ' + s.round + ' · ' + status);
-        t.append(row, stl);
-        if (!(A && A.connected) || !(B && B.connected)) t.append(el('div', 'tile-warn', '⚠️ ' + (!(A && A.connected) ? ha.n : hb.n) + ' ist nicht verbunden'));
-        t.addEventListener('click', () => { screen = { type: 'match', mid: m.mid }; render(); });
+        open.append(row, stl);
+        if (!(A && A.connected) || !(B && B.connected)) open.append(el('div', 'tile-warn', '⚠️ ' + (!(A && A.connected) ? ha.n : hb.n) + ' ist nicht verbunden'));
+        open.addEventListener('click', () => { screen = { type: 'match', mid: m.mid }; render(); });
+        const x = btn('small ghost tile-close', '✕ Schließen', () => closeDialog(m.mid));
+        t.append(open, x);
         tiles.append(t);
       });
     }
@@ -3106,7 +3153,7 @@ var qrcode = function() {
         const go = () => { Engine.startRound(m.s); changed([m.a, m.b]); };
         if (m.s.phase === 'end') go(); else confirmDialog('Neue Runde starten?', 'Die laufende Runde dieses Paares wird abgebrochen.', 'Ja, neue Runde', 'Abbrechen', go);
       });
-      const split = btn('small ghost', '✂️ Auflösen', () => confirmDialog('Paar auflösen?', 'Beide Kinder kommen zurück in den Wartebereich.', 'Ja, auflösen', 'Abbrechen', () => dissolve(stageMid)));
+      const split = btn('small ghost', '✕ Spiel schließen', () => closeDialog(stageMid));
       matchCtrls.replaceChildren(eye, again, split);
       center.append(arrow, turnTxt, bubble, secRow);
       matchView.append(stageObj.root);
@@ -3154,6 +3201,7 @@ var qrcode = function() {
       if (d.t === 'hello') {
         const cid = d.cid;
         if (typeof cid !== 'string' || !/^[a-z0-9]{12,32}$/.test(cid)) return;
+        if (resetIds[cid]) { try { conn.send({ t: 'reset' }); } catch (e) { /* egal */ } return; }
         if (!students[cid]) {
           if (Object.keys(students).length >= 60) return;
           students[cid] = { cid, name: '', avatar: 0, connected: true, matchId: null };
@@ -3176,9 +3224,19 @@ var qrcode = function() {
         const m = st.matchId && matches[st.matchId];
         if (!m) { sendTo(cid); return; }
         const slot = m.a === cid ? 1 : 2;
+        const other = m.a === cid ? m.b : m.a;
         if (d.a && d.a.a === 'again') {
           if (m.s.phase === 'end') { Engine.startRound(m.s); changed([m.a, m.b]); } else sendTo(cid);
           return;
+        }
+        if (d.a && d.a.a === 'restart') {
+          Engine.startRound(m.s);
+          notify(other, who(st).e + ' ' + who(st).n + ' hat eine neue Runde gestartet.');
+          changed([m.a, m.b]); return;
+        }
+        if (d.a && d.a.a === 'leave') {
+          notify(other, who(st).e + ' ' + who(st).n + ' hat das Spiel beendet.');
+          dissolve(m.mid); return;
         }
         if (Engine.apply(m.s, slot, d.a)) changed([m.a, m.b]); else sendTo(cid);
       }
@@ -3369,9 +3427,12 @@ var qrcode = function() {
 
     function joinScreen() {
       app.replaceChildren();
+      document.querySelectorAll('.overlay').forEach(o => o.remove());
       let chosen = null;
       const root = el('div', 'avatar-pick');
       const h = el('h2', '', 'Wie heißt du?');
+      let wasReset = false; try { wasReset = sessionStorage.getItem('gd_was_reset') === '1'; sessionStorage.removeItem('gd_was_reset'); } catch (e) { /* egal */ }
+      if (wasReset) setTimeout(() => toast('Die Lehrkraft hat dieses iPad zurückgesetzt. Melde dich neu an!'), 300);
       const input = el('input', 'name-input'); input.type = 'text'; input.maxLength = 14;
       input.placeholder = 'Dein Vorname'; input.autocomplete = 'off'; input.setAttribute('autocapitalize', 'words'); input.setAttribute('aria-label', 'Vorname');
       const h2 = el('h2', '', 'Welches Tier bist du?');
@@ -3418,7 +3479,8 @@ var qrcode = function() {
       const chip = el('div', 'me-chip'); chip.append(el('span', 'em', me.e), el('span', '', me.n));
       const scorePill = el('div', 'pill score');
       const netPill = el('div', 'pill'); const netDot = el('span', 'dot wait'); netPill.append(netDot);
-      top.append(chip, el('div', 'spacer'), scorePill, netPill);
+      const menuBtn = btn('small ghost menu-btn', '☰ Spiel', gameMenu);
+      top.append(chip, el('div', 'spacer'), scorePill, menuBtn, netPill);
       const banner = el('div', 'banner'); banner.setAttribute('aria-live', 'polite');
       const main = el('div', 'pmain');
       const board = Board(i => onTap(i));
@@ -3437,6 +3499,26 @@ var qrcode = function() {
       function send(msg) { if (conn && conn.open) { try { conn.send(msg); return true; } catch (e) { /* weiter */ } } return false; }
       function act(a) { if (!send({ t: 'act', a })) toast('Keine Verbindung – einen Moment …'); }
       const view = () => (state && state.mode === 'match') ? state.match : null;
+      const noticeKey = 'gd_notice_' + hostId + '_' + ident.cid;
+      let lastNotice = 0; try { lastNotice = Number(sessionStorage.getItem(noticeKey)) || 0; } catch (e) { /* egal */ }
+
+      function gameMenu() {
+        const v = view(); if (!v) return;
+        const opp = who(v.opp);
+        const row = el('div', 'row col');
+        const md = modal([el('h2', '', '☰ Spiel'), el('p', '', 'Du spielst gegen ' + opp.e + ' ' + opp.n + '.'), row]);
+        row.append(
+          btn('big gold', '🔄 Neu starten', () => { md.close(); confirmDialog('Neue Runde starten?', 'Die Runde wird für euch beide neu gemischt. Der Punktestand bleibt.', 'Ja, neu starten', 'Abbrechen', () => act({ a: 'restart' })); }),
+          btn('big light', '🚪 Spiel beenden', () => { md.close(); confirmDialog('Spiel beenden?', 'Ihr kommt beide zurück in den Wartebereich.', 'Ja, beenden', 'Abbrechen', () => act({ a: 'leave' })); }),
+          btn('small ghost', 'Zurück zum Spiel', () => md.close())
+        );
+      }
+      function doReset() {
+        try { localStorage.removeItem(ikey); } catch (e) { /* egal */ }
+        try { sessionStorage.setItem('gd_was_reset', '1'); } catch (e) { /* egal */ }
+        try { peer && peer.destroy(); } catch (e) { /* egal */ }
+        location.reload();
+      }
 
       function onTap(i) {
         const v = view(); if (!v || v.phase !== 'play') return;
@@ -3502,7 +3584,13 @@ var qrcode = function() {
           if (conn !== c || !d || typeof d !== 'object') return;
           lastMsg = Date.now();
           if (status !== 'ok') setStatus('ok');
-          if (d.t === 'state' && d.s && typeof d.s === 'object') { state = d.s; render(); }
+          if (d.t === 'reset') { doReset(); return; }
+          if (d.t === 'state' && d.s && typeof d.s === 'object') {
+            state = d.s;
+            const nt = state.notice;
+            if (nt && typeof nt.n === 'number' && nt.n > lastNotice) { lastNotice = nt.n; try { sessionStorage.setItem(noticeKey, String(nt.n)); } catch (e) { /* egal */ } if (typeof nt.text === 'string') toast(nt.text); }
+            render();
+          }
         });
         c.on('close', () => { if (conn === c) lost(); });
         c.on('error', () => { if (conn === c) lost(); });
@@ -3526,7 +3614,7 @@ var qrcode = function() {
         const v = view();
         waitScr.classList.toggle('hidden', !!v);
         root.classList.toggle('hidden', !v);
-        if (!v) { picking = false; closeEnd(); return; }
+        if (!v) { picking = false; closeEnd(); document.querySelectorAll('.overlay').forEach(o => { if (o !== conOverlay) o.remove(); }); return; }
         const slot = v.you;
         root.className = 'player p' + slot;
         const opp = who(v.opp);
